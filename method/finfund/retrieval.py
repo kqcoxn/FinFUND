@@ -64,6 +64,39 @@ def chunks(sources, codec, cap=220):
     return result
 
 
+def _extract_numbers(selected):
+    numbers = {}
+    for source in selected:
+        for match in NUMBER.finditer(source["text"]):
+            try:
+                parse_literal(match[0])
+            except ValueError:
+                continue
+            numbers[f"N{len(numbers)}"] = {
+                "raw": match[0],
+                "source": source["id"],
+                "start": source["start"] + match.start(),
+                "end": source["start"] + match.end(),
+            }
+    return numbers
+
+
+def organize_bm25(question, sources, codec, budget):
+    """Question-only BM25 baseline packing used when module E is disabled."""
+    values = bm25(question, sources)
+    selected = []
+    for i in sorted(range(len(sources)), key=lambda idx: (-values[idx], idx)):
+        trial = selected + [sources[i]]
+        if codec.count(json.dumps(trial, ensure_ascii=False)) <= budget:
+            selected = trial
+    selected.sort(key=lambda s: int(s["id"][1:]))
+    return {
+        "sources": selected,
+        "numbers": _extract_numbers(selected),
+        "tokens": codec.count(json.dumps(selected, ensure_ascii=False)),
+    }
+
+
 def organize(question, needs, sources, codec, reranker, budget, candidate_count):
     queries = [question] + needs["slots"] + needs["conditions"]
     scores = [0.0] * len(sources)
@@ -87,22 +120,9 @@ def organize(question, needs, sources, codec, reranker, budget, candidate_count)
             selected = trial
     # Return sources in their original sequence after relevance-based selection.
     selected.sort(key=lambda s: int(s["id"][1:]))
-    numbers = {}
-    for source in selected:
-        for match in NUMBER.finditer(source["text"]):
-            try:
-                parse_literal(match[0])
-            except ValueError:
-                continue
-            numbers[f"N{len(numbers)}"] = {
-                "raw": match[0],
-                "source": source["id"],
-                "start": source["start"] + match.start(),
-                "end": source["start"] + match.end(),
-            }
     return {
         "sources": selected,
-        "numbers": numbers,
+        "numbers": _extract_numbers(selected),
         "tokens": codec.count(json.dumps(selected, ensure_ascii=False)),
     }
 

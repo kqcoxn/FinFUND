@@ -58,3 +58,18 @@
 `evidence_list[].title` 对应材料库标题，`fact` 保存标注内容。运行使用问题与完整材料库。
 
 [catalog.json](../university-dataset/catalog.json)的 `index` 为材料在 `corpus.json` 中从0开始的位置，`characters` 为正文字数；问答顺序沿用 `qa.json` 的数组次序。统计及校验值见 [metadata.json](../university-dataset/metadata.json)。
+
+## MultiFieldQA-zh
+
+- 原论文：[LongBench: A Bilingual, Multitask Benchmark for Long Context Understanding](https://aclanthology.org/2024.acl-long.172/)（ACL 2024）。
+- 代码与数据：[THUDM/LongBench](https://github.com/THUDM/LongBench)。
+- 测试文件：`multifieldqa_zh.jsonl`。
+
+从官方仓库自行获取 JSONL 或 JSON 文件，将配置中的 `dataset` 设为 `multifieldqa_zh`，`data_path` 指向该文件。运行读取问题与给定正文，参考答案不进入请求。
+
+| 字段 | 含义 |
+| --- | --- |
+| `_id` | 问题标识 |
+| `input` | 问题文本 |
+| `context` | 给定长文档正文 |
+| `answers` | 参考答案列表 |

@@ -4,5 +4,8 @@ __pycache__/
 .env
 method/config.local.json
 method/outputs/
+baselines/config.local.json
+baselines/outputs/
+evaluation/outputs/
 outputs/
 .ruff_cache/

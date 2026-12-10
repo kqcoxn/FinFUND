@@ -3,18 +3,21 @@
 import json
 from pathlib import Path
 
-from . import data_finqa, data_tatqa
+from . import data_finqa, data_mfqa, data_tatqa
 
 ROOT = Path(__file__).resolve().parents[2]
+DATASETS = ("finqa", "tatqa", "university", "multifieldqa_zh")
 
 
 def load(dataset, data_path=None, corpus_path=None):
-    if dataset not in ("finqa", "tatqa", "university"):
-        raise ValueError("dataset must be finqa, tatqa or university")
-    if dataset in ("finqa", "tatqa") and not data_path:
+    if dataset not in DATASETS:
+        raise ValueError("dataset must be finqa, tatqa, university or multifieldqa_zh")
+    if dataset in ("finqa", "tatqa", "multifieldqa_zh") and not data_path:
         raise ValueError(
-            f"{dataset} requires data_path pointing to the downloaded upstream JSON file; see docs/data.md"
+            f"{dataset} requires data_path pointing to the downloaded upstream file; see docs/data.md"
         )
+    if dataset == "multifieldqa_zh":
+        return data_mfqa.load_items(data_path)
     rows = json.loads(
         Path(data_path or ROOT / "university-dataset/qa.json").read_text(
             encoding="utf-8"

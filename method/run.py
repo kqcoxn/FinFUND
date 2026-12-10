@@ -24,6 +24,7 @@ def read_config(path):
         "output_dir",
         "limit",
         "offset",
+        "modules",
         "api",
         "runtime",
     }
@@ -31,8 +32,15 @@ def read_config(path):
         raise ValueError(
             "unknown configuration fields: " + ", ".join(sorted(set(config) - allowed))
         )
-    if config.get("dataset") not in ("finqa", "tatqa", "university"):
+    if config.get("dataset") not in ("finqa", "tatqa", "university", "multifieldqa_zh"):
         raise ValueError("invalid dataset")
+    modules = config.get("modules", {"E": True, "B": True, "S": True})
+    if not isinstance(modules, dict) or set(modules) - {"E", "B", "S"}:
+        raise ValueError("modules must only contain keys E, B, S")
+    for k, v in modules.items():
+        if not isinstance(v, bool):
+            raise ValueError(f"module toggle {k} must be a boolean")
+    config["modules"] = {"E": True, "B": True, "S": True, **modules}
     for name in ("limit", "offset"):
         value = config.get(name, 1 if name == "limit" else 0)
         if type(value) is not int or value < 0:
@@ -124,12 +132,26 @@ def read_config(path):
     return config
 
 
+def parse_modules_arg(text):
+    tokens = [tok.strip().upper() for tok in text.split(",") if tok.strip()]
+    if any(tok not in ("E", "B", "S") for tok in tokens):
+        raise ValueError("modules must be a comma-separated subset of E,B,S")
+    return {k: (k in tokens) for k in ("E", "B", "S")}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--config", type=Path, default=Path(__file__).with_name("config.example.json")
     )
-    parser.add_argument("--dataset", choices=["finqa", "tatqa", "university"])
+    parser.add_argument(
+        "--dataset", choices=["finqa", "tatqa", "university", "multifieldqa_zh"]
+    )
+    parser.add_argument(
+        "--modules",
+        type=str,
+        help="comma-separated active modules from E,B,S (e.g. E,B,S or B,S)",
+    )
     parser.add_argument(
         "--limit", type=int, help="number of questions; 0 means all remaining questions"
     )
@@ -145,6 +167,8 @@ def main(argv=None):
         value = getattr(args, key)
         if value is not None:
             config[key] = value
+    if args.modules is not None:
+        config["modules"] = parse_modules_arg(args.modules)
     limit, offset = config.get("limit", 1), config.get("offset", 0)
     if limit < 0 or offset < 0:
         raise ValueError("limit and offset must be nonnegative")
@@ -157,6 +181,7 @@ def main(argv=None):
             json.dumps(
                 {
                     "dataset": config["dataset"],
+                    "modules": config["modules"],
                     "available": len(items),
                     "selected": len(chosen),
                     "first_id": chosen[0]["id"],
@@ -178,7 +203,11 @@ def main(argv=None):
 
     runtime = config["runtime"]
     codec = Tokenizer(runtime["tokenizer"])
-    reranker = Reranker(runtime["reranker"], runtime.get("device", "auto"))
+    reranker = (
+        Reranker(runtime["reranker"], runtime.get("device", "auto"))
+        if config["modules"]["E"]
+        else None
+    )
     run_id = (
         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         + "-"
@@ -217,6 +246,7 @@ def main(argv=None):
             reranker,
             runtime.get("evidence_tokens", 3000),
             runtime.get("candidate_count", 40),
+            modules=config["modules"],
         )
         result = pipeline.answer(config["dataset"], item, prepared)
         result["request_count"] = len(client.calls)

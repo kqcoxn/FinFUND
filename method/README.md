@@ -11,7 +11,7 @@ uv sync --project method
 Copy-Item method/config.example.json method/config.local.json
 ```
 
-先按[数据获取说明](../docs/data.md)自行下载FinQA或TAT-QA，填写配置中的 `dataset` 与 `data_path`。例如使用FinQA时，可将 `data_path` 设为 `D:/datasets/FinQA/dataset/test.json`。仓库不内置或自动下载这两套数据。
+先按[数据获取说明](../docs/data.md)自行下载公开数据集，填写配置中的 `dataset` 与 `data_path`。例如使用FinQA时，可将 `data_path` 设为 `D:/datasets/FinQA/dataset/test.json`。仓库不内置或自动下载公开外部数据。
 
 编辑配置中的 `api.base_url` 和 `api.model`，分别填写服务的API基础地址与实际模型标识。程序在基础地址后追加 `/chat/completions`。密钥从 `api_key_env` 指定的环境变量读取，不写入配置文件。
 
@@ -40,14 +40,14 @@ Linux/macOS可用 `cp` 复制配置，使用 `export FINFUND_API_KEY="..."` 设�
 
 以上仅展示需修改的字段，其余API与运行参数保留。使用仓库内高校数据时，将 `dataset` 设为 `university`，`data_path` 和 `corpus_path` 设为空字符串；也可分别指定问答与材料库文件。
 
-`offset` 是从0开始的问题序号，`limit` 是问题数；`limit=0` 处理该起点之后的全部问题。命令行覆盖配置同名项。FinQA和TAT-QA使用每题给定材料，高校问答检索完整制度材料库。
+`offset` 是从0开始的问题序号，`limit` 是问题数；`limit=0` 处理该起点之后的全部问题。命令行覆盖配置同名项。FinQA、TAT-QA与MultiFieldQA-zh使用每题给定材料，高校问答检索完整制度材料库。
 
 ## 配置
 
 | 配置 | 用途 |
 | --- | --- |
-| `dataset` | `finqa`、`tatqa` 或 `university` |
-| `data_path` | FinQA／TAT-QA必须指定下载后的JSON文件；高校问答省略或留空时使用仓库内 `qa.json` |
+| `dataset` | `finqa`、`tatqa`、`university` 或 `multifieldqa_zh` |
+| `data_path` | FinQA／TAT-QA／MultiFieldQA-zh 必须指定下载后的文件；高校问答省略或留空时使用仓库内 `qa.json` |
 | `corpus_path` | 高校材料库路径；省略或留空时使用仓库内 `corpus.json` |
 | `limit`、`offset`、`output_dir` | 问题范围与结果目录 |
 | `api.base_url`、`api.model`、`api.api_key_env` | 模型服务和密钥环境变量 |
@@ -75,14 +75,14 @@ Linux/macOS可用 `cp` 复制配置，使用 `export FINFUND_API_KEY="..."` 设�
 uv run --project method python -m unittest discover -s method/tests -v
 ```
 
-测试使用临时样例和模拟API响应，不调用在线模型，也不需要下载FinQA或TAT-QA。
+测试使用临时样例和模拟API响应，不调用在线模型，也不需要下载外部数据集。
 
 ## 代码格式
 
-使用Ruff统一格式，规则保存在 [pyproject.toml](pyproject.toml)：4空格缩进、88字符目标行宽、双引号及LF换行。在仓库根目录执行：
+使用Ruff统一格式，规则保存在 [pyproject.toml](../pyproject.toml)：4空格缩进、88字符目标行宽、双引号及LF换行。在仓库根目录执行：
 
 ```powershell
-uvx ruff==0.17.2 format method
-uvx ruff==0.17.2 format --check method
-uvx ruff==0.17.2 check method
+uvx ruff==0.17.2 format .
+uvx ruff==0.17.2 format --check .
+uvx ruff==0.17.2 check .
 ```
