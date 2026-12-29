@@ -33,7 +33,7 @@ class Client:
             "model": self.config["model"],
             "messages": messages,
             "temperature": self.config.get("temperature", 0),
-            "max_tokens": self.config.get("max_output_tokens", 1024),
+            "max_tokens": self.config.get("max_output_tokens", 2048),
             "stream": False,
             "response_format": {"type": "json_object"},
         }

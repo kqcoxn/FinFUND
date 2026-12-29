@@ -1,4 +1,4 @@
-"""Run any of the eight comparison baselines on a selected dataset."""
+"""Run any of the nine comparison baselines on a selected dataset."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from methods import (  # noqa: E402
     run_finlongdocagent,
     run_fullcontext,
     run_lightrag,
+    run_pot,
 )
 from methods.common import chunk_sources, make_tokenizer  # noqa: E402
 
@@ -133,6 +134,10 @@ def execute_item(
             embedder,
             prepared_chunks=shared.get("chunks"),
             prepared_vectors=shared.get("vectors"),
+        )
+    if method == "pot":
+        return run_pot(
+            dataset, item, client, codec, runtime, prepared_chunks=shared.get("chunks")
         )
     if method == "fincards":
         return run_fincards(

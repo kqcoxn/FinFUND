@@ -1,6 +1,6 @@
 # 输出与状态
 
-每次运行在 `output_dir` 下创建独立目录，保存本次配置、逐题结果和请求回执。运行命令与路径设置见[FinFUND 安装与运行](../method/README.md)和[八类对比方法](../baselines/README.md)。
+每次运行在 `output_dir` 下创建独立目录，保存本次配置、逐题结果和请求回执。运行命令与路径设置见[FinFUND 安装与运行](../method/README.md)和[九类对比方法](../baselines/README.md)。
 
 ## 逐题结果
 
@@ -16,7 +16,7 @@
 | `request_count` | 本题已记录的 API 调用次数，包括失败调用 |
 | `error` | 失败原因（如有） |
 
-结果还保留已生成的证据、事实关联和任务处理记录，供排查问题。TAT-QA 数值答案按 `scale` 理解；例如 `answer="25"`、`scale="percent"` 表示 25%。
+结果还保留已生成的证据、事实绑定和任务处理记录，供排查问题。TAT-QA 数值答案按 `scale` 理解；例如 `answer="25"`、`scale="percent"` 表示 25%。
 
 ## 处理状态
 

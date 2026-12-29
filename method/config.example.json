@@ -19,7 +19,7 @@
     "tokenizer": "Qwen/Qwen3-1.7B",
     "reranker": "BAAI/bge-reranker-v2-m3",
     "device": "auto",
-    "evidence_tokens": 3000,
+    "evidence_tokens": 2800,
     "candidate_count": 40
   }
 }

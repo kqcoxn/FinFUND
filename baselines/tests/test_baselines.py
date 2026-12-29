@@ -204,7 +204,7 @@ class ExtensionTests(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
 
-    def test_all_eight_baselines_execute_offline(self):
+    def test_all_nine_baselines_execute_offline(self):
         codec = DummyCodec()
         embedder = FakeEmbedder()
         item = {
@@ -260,14 +260,43 @@ class ExtensionTests(unittest.TestCase):
                 return json.dumps({"high_level": ["revenue"], "low_level": ["2025"]})
             return json.dumps({"answer": "120"})
 
+        self.assertEqual(len(BASELINE_METHODS), 9)
         for method in BASELINE_METHODS:
-            client = FakeBaselineClient(handler)
+            if method == "pot":
+                client = FakeBaselineClient(
+                    lambda stage, user: (
+                        "```python\nrevenue = 120\nanswer = revenue\n```"
+                    )
+                )
+            else:
+                client = FakeBaselineClient(handler)
             res = baseline_run.execute_item(
                 method, "finqa", item, client, codec, runtime, embedder=embedder
             )
             self.assertEqual(res["method"], method)
             self.assertEqual(res["status"], "answered")
             self.assertEqual(res["answer"], "120")
+
+        # PoT TAT-QA scale and invalid code handling
+        pot_tatqa_client = FakeBaselineClient(
+            lambda stage, user: (
+                '```python\nanswer = (120 - 100) / 100 * 100\nscale = "percent"\n```'
+            )
+        )
+        tatqa_res = baseline_run.execute_item(
+            "pot", "tatqa", item, pot_tatqa_client, codec, runtime
+        )
+        self.assertEqual(tatqa_res["status"], "answered")
+        self.assertEqual(tatqa_res["answer"], "20.0")
+        self.assertEqual(tatqa_res["scale"], "percent")
+
+        pot_bad_client = FakeBaselineClient(
+            lambda stage, user: "```python\nimport os\nanswer = 1\n```"
+        )
+        bad_res = baseline_run.execute_item(
+            "pot", "finqa", item, pot_bad_client, codec, runtime
+        )
+        self.assertEqual(bad_res["status"], "invalid_plan")
 
         truncated = middle_truncate("A" * 200, codec, 50)
         self.assertLessEqual(len(truncated), 60)

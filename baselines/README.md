@@ -1,16 +1,17 @@
 # 运行对比方法
 
-本目录提供八类比较方法的统一运行入口，沿用 `method` 目录的 Python 环境依赖，通过 OpenAI 兼容 API 调用生成模型与嵌入服务。
+本目录提供九类比较方法的统一运行入口，沿用 `method` 目录的 Python 环境依赖，通过 OpenAI 兼容 API 调用生成模型与嵌入服务。
 
 ## 方法列表
 
 | 方法标识 | 方法名称 |
 | --- | --- |
 | `closed` | 闭卷问答 |
-| `fullcontext` | 全文直达 |
+| `fullcontext` | 全文直答 |
 | `bm25` | BM25 |
 | `dense` | Dense |
 | `dos` | DOS-RAG |
+| `pot` | PoT |
 | `fincards` | FinCARDS |
 | `finlongdocagent` | FinLongDocAgent |
 | `lightrag` | LightRAG |
@@ -48,7 +49,7 @@ uv run --project method python baselines/run.py --config baselines/config.local.
 
 ## 输出
 
-每次运行在 `output_dir` 下创建独立目录，包含 `run.json`、逐题 `00000/answer.json`、各阶段请求回执与 `summary.json`，字段与状态定义见[输出与状态](../docs/interfaces.md)。
+每次运行在 `output_dir` 下创建独立目录，包含 `run.json`、逐题 `00000/answer.json`、各阶段请求回执与 `summary.json`，字段与状态定义见[输出与状态](../docs/interfaces.md)。格式异常、截断与弃答均原样保留，不执行基于答案质量的重试。
 
 ## 离线检查
 

@@ -472,7 +472,8 @@ class FrameworkTests(unittest.TestCase):
                     config["output_dir"] = value
                 path.write_text(json.dumps(config))
                 self.assertEqual(
-                    cli.read_config(path)["output_dir"], str(Path(d) / "outputs")
+                    cli.read_config(path)["output_dir"],
+                    str((Path(d) / "outputs").resolve()),
                 )
 
     def test_request_limit_stops_before_api_call(self):

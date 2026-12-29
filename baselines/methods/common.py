@@ -27,6 +27,7 @@ BASELINE_METHODS = (
     "bm25",
     "dense",
     "dos",
+    "pot",
     "fincards",
     "finlongdocagent",
     "lightrag",
@@ -258,7 +259,7 @@ class ChatClient:
             "model": self.config["model"],
             "messages": messages,
             "temperature": self.config.get("temperature", 0),
-            "max_tokens": max_tokens or self.config.get("max_output_tokens", 512),
+            "max_tokens": max_tokens or self.config.get("max_output_tokens", 2048),
             "stream": False,
         }
         if json_mode:

@@ -6,6 +6,7 @@ from .dos_rag import run_dos
 from .fincards import run_fincards
 from .finlongdocagent import run_finlongdocagent
 from .lightrag_adapter import run_lightrag
+from .pot import run_pot
 
 __all__ = [
     "BASELINE_METHODS",
@@ -20,4 +21,5 @@ __all__ = [
     "run_finlongdocagent",
     "run_fullcontext",
     "run_lightrag",
+    "run_pot",
 ]
