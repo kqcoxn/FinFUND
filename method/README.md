@@ -51,10 +51,12 @@ Linux/macOS可用 `cp` 复制配置，使用 `export FINFUND_API_KEY="..."` 设�
 | `corpus_path` | 高校材料库路径；省略或留空时使用仓库内 `corpus.json` |
 | `limit`、`offset`、`output_dir` | 问题范围与结果目录 |
 | `api.base_url`、`api.model`、`api.api_key_env` | 模型服务和密钥环境变量 |
-| `api.temperature`、`max_output_tokens`、`max_input_tokens` | 生成参数和请求长度控制 |
-| `api.timeout_seconds`、`extra_body` | 请求超时及服务扩展参数 |
+| `api.temperature`、`seed`、`max_output_tokens`、`max_input_tokens` | 生成参数、随机种子和请求长度控制 |
+| `api.timeout_seconds`、`extra_body` | 请求超时及服务扩展参数（如推理模式开关） |
 | `runtime.tokenizer`、`reranker`、`device` | 分词器、语义重排模型和设备 |
-| `runtime.evidence_tokens`、`candidate_count` | 证据预算和重排候选规模 |
+| `runtime.evidence_tokens`、`focus_tokens`、`candidate_count` | 证据预算、聚焦预算和重排候选规模 |
+
+支持通过 `--modules` 独立开关 `E`（需求分析、语义重排与依赖闭包证据组织）、`B`（显式事实绑定与长证据聚焦）和 `S`（数值与表文任务上的受限数据流程序求解与确定性执行）；三个开关相互正交，例如 `--modules E,B` 在数值与表文任务上关闭结构化求解并改用直接作答，`--modules E,S` 跳过绑定与聚焦而保留受限程序执行。
 
 数据与结果的相对路径按配置文件所在目录解析；`output_dir` 省略或留空时使用配置目录下的 `outputs/`。证据预算统计序列化来源对象；加入问题、辅助信息和提示后，完整请求另受 `max_input_tokens` 限制。长度按配置的分词器计量，不等同于服务端计费token。
 

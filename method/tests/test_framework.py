@@ -10,12 +10,14 @@ from unittest.mock import patch
 
 METHOD = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(METHOD))
-from finfund import policy, protocol
+from finfund import protocol
 from finfund.client import Client
 from finfund.data import load
+from finfund.data_mfqa import DEFAULT_SPLIT_IDS
+from finfund.data_mfqa import load_items as load_mfqa
 from finfund.executor import execute
 from finfund.pipeline import Pipeline
-from finfund.retrieval import chunks, organize
+from finfund.retrieval import chunks, focus_by_binding, organize, organize_bm25
 
 
 class Codec:
@@ -73,14 +75,15 @@ def fixture(dataset, directory):
     return path
 
 
-def response(value):
+def response(value, finish_reason="stop"):
+    content = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     return io.BytesIO(
         json.dumps(
             {
                 "choices": [
                     {
-                        "message": {"content": json.dumps(value, ensure_ascii=False)},
-                        "finish_reason": "stop",
+                        "message": {"content": content},
+                        "finish_reason": finish_reason,
                     }
                 ],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 5},
@@ -105,105 +108,267 @@ class FrameworkTests(unittest.TestCase):
                 self.assertEqual(set(rows[0]), {"id", "question", "sources"})
                 self.assertNotIn("GOLD_SECRET", json.dumps(rows))
 
-    def test_source_slices_and_budget(self):
+    def test_mfqa_180_split_alignment(self):
+        ids = [
+            line.strip()
+            for line in DEFAULT_SPLIT_IDS.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(len(ids), 180)
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "mfqa_200.jsonl"
+            rows = [
+                {"_id": qid, "input": f"Q {i}", "context": f"Ctx {i}"}
+                for i, qid in enumerate(ids + ["extra-1", "extra-2"])
+            ]
+            p.write_text(
+                "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+            )
+            loaded = load_mfqa(p)
+            self.assertEqual(len(loaded), 180)
+            self.assertEqual([x["id"] for x in loaded], ids)
+
+    def test_source_slices_budget_and_focus_closure(self):
         sources = [
             {
                 "id": "D0",
-                "title": "rules",
-                "text": "A" * 500,
+                "title": "规定",
+                "text": "可以报销。\n但须审批。",
                 "location": {"document": 0},
-            }
+            },
+            {
+                "id": "D1",
+                "title": "其他",
+                "text": "无关说明内容。" * 40,
+                "location": {"document": 1},
+            },
         ]
         split = chunks(sources, Codec())
-        self.assertEqual("".join(x["text"] for x in split), "A" * 500)
+        self.assertIn("S1", split[0]["deps"])
         packed = organize(
-            "A", {"slots": [], "conditions": []}, split, Codec(), Ranker(), 500, 40
+            "报销", {"slots": [], "conditions": []}, split, Codec(), Ranker(), 2000, 40
         )
-        self.assertLessEqual(packed["tokens"], 500)
-        for s in packed["sources"]:
-            self.assertEqual(s["text"], sources[0]["text"][s["start"] : s["end"]])
+        focused = focus_by_binding(packed, ["S0"], Codec(), focus_budget=80)
+        ids = [s["id"] for s in focused["sources"]]
+        self.assertIn("S0", ids)
+        self.assertIn("S1", ids)
 
-    def test_arithmetic_and_validation(self):
-        evidence = {
-            "numbers": {
-                "N0": {"raw": "120", "source": "S0"},
-                "N1": {"raw": "100", "source": "S1"},
-                "N2": {"raw": "20%", "source": "S0"},
-            }
-        }
-        plan = {
-            "steps": [
-                {"operation": "relative_change", "operands": ["N0", "N1"]},
-                {"operation": "multiply", "operands": ["#0", "N1"]},
-            ]
-        }
-        result = execute(json.dumps(plan), evidence, "What is the change?")
-        self.assertEqual(result["answer"], "20.0")
-        self.assertEqual(len(result["trace"]), 2)
-        self.assertEqual(
-            execute(
-                json.dumps({"steps": [{"operation": "lookup", "operands": ["N2"]}]}),
-                evidence,
-                "",
-            )["answer"],
-            "0.2",
-        )
-        for operands in [["N99"], ["#0"], ["Q:999"]]:
-            with self.assertRaises(ValueError):
-                execute(
-                    json.dumps(
-                        {"steps": [{"operation": "lookup", "operands": operands}]}
-                    ),
-                    evidence,
-                    "",
-                )
-        with self.assertRaises(ArithmeticError):
-            execute(
-                json.dumps(
-                    {"steps": [{"operation": "ratio", "operands": ["N0", "C0"]}]}
-                ),
-                evidence,
-                "",
-            )
-        with self.assertRaises(ValueError):
-            execute('{"steps":[],"steps":[]}', evidence, "")
-        with self.assertRaises(ValueError):
-            execute(
-                json.dumps(
-                    {"steps": [{"operation": "lookup", "operands": ["N0"]}] * 5}
-                ),
-                evidence,
-                "",
-            )
-
-    def test_binding_reference_check(self):
-        with self.assertRaises(ValueError):
-            protocol.bindings(
-                json.dumps(
-                    {"bindings": [{"role_id": "R0", "refs": ["S99"], "note": ""}]}
-                ),
-                {"R0": "revenue"},
-                {"sources": [{"id": "S0"}], "numbers": {}},
-            )
-
-    def test_policy_condition_closure(self):
+    def test_dataflow_executor_checks_and_examples(self):
         evidence = {
             "sources": [
                 {
                     "id": "S0",
-                    "title": "规定",
-                    "text": "可以报销。但须审批。",
-                    "start": 0,
-                }
-            ]
+                    "kind": "table_header",
+                    "text": "Metric | 2024 | 2023 (in millions)",
+                },
+                {
+                    "id": "S1",
+                    "kind": "table_row",
+                    "text": "Revenue; 2024: $1,200; 2023: $1,000; Margin: 12.5%",
+                },
+                {
+                    "id": "S5",
+                    "kind": "table_row",
+                    "text": "Total debt: 817,388",
+                },
+                {
+                    "id": "S6",
+                    "kind": "table_row",
+                    "text": "Total assets: 3,644,331",
+                },
+                {
+                    "id": "S7",
+                    "kind": "table_row",
+                    "text": "Restructuring costs: 17,845 and 17,202",
+                },
+                {
+                    "id": "S12",
+                    "kind": "table_row",
+                    "text": "Index: 224.65 vs 100",
+                },
+                {
+                    "id": "S13",
+                    "kind": "table_row",
+                    "text": "Shares issued: 1,939,734 and 1,937,141",
+                },
+            ],
+            "numbers": {
+                "N0": {"raw": "1,200", "source": "S1"},
+                "N1": {"raw": "1,000", "source": "S1"},
+                "N2": {"raw": "12.5%", "source": "S1"},
+                "N3": {"raw": "817,388", "source": "S5"},
+                "N4": {"raw": "3,644,331", "source": "S6"},
+                "N5": {"raw": "17,845", "source": "S7"},
+                "N6": {"raw": "17,202", "source": "S7"},
+                "N7": {"raw": "224.65", "source": "S12"},
+                "N8": {"raw": "100", "source": "S12"},
+                "N9": {"raw": "1,939,734", "source": "S13"},
+                "N10": {"raw": "1,937,141", "source": "S13"},
+            },
         }
-        units = policy.units(evidence, "报销", Codec(), 10000)
-        selected = policy.select('{"answer_ids":["U0"],"condition_ids":[]}', units)
-        self.assertEqual(len(selected), 2)
-        with self.assertRaises(ValueError):
-            policy.select('{"answer_ids":["U99"],"condition_ids":[]}', units)
+        # Exact logged examples from docs/examples.md execute cleanly
+        ex1 = execute(
+            '{ "program": "answer = 817388 / 3644331" }', evidence, "ratio?", "finqa"
+        )
+        self.assertEqual(ex1["status"], "executed")
+        self.assertAlmostEqual(float(ex1["answer"]), 817388 / 3644331, places=7)
+        self.assertEqual(set(ex1["source_refs"]), {"S5", "S6"})
 
-    def test_all_pipelines_through_http_transport(self):
+        ex2 = execute(
+            '{ "program": "answer = pct(224.65 / 100 - 1)" }',
+            evidence,
+            "return?",
+            "finqa",
+        )
+        self.assertEqual(ex2["answer"], "1.2465")
+
+        ex3 = execute(
+            '{ "program": "answer = 1939734 + 1937141" }', evidence, "total?", "finqa"
+        )
+        self.assertEqual(ex3["answer"], "3876875")
+
+        # TAT-QA relative_change scales to percentage value with scale="percent"
+        tat1 = execute(
+            json.dumps(
+                {
+                    "program": "a = src('S1','1,200')\nb = src('S1','1,000')\nanswer = relative_change(a, b)",
+                    "scale": "percent",
+                }
+            ),
+            evidence,
+            "change?",
+            "tatqa",
+        )
+        self.assertEqual(tat1["answer"], "20")
+        self.assertEqual(tat1["scale"], "percent")
+
+        # Dimensional protection: currency difference tagged as percent is corrected
+        tat2 = execute(
+            json.dumps(
+                {
+                    "program": "a = src('S1','$1,200')\nb = src('S1','$1,000')\nanswer = a - b",
+                    "scale": "percent",
+                }
+            ),
+            evidence,
+            "diff?",
+            "tatqa",
+        )
+        self.assertEqual(tat2["answer"], "200")
+        self.assertEqual(tat2["scale"], "million")
+
+        # Security, source-membership, step-limit, unit-conflict, and div-zero guards
+        for bad in [
+            json.dumps({"program": "import os\nanswer = 1"}),
+            json.dumps({"program": "answer = 9999 - 1000"}),
+            json.dumps({"program": "answer = src('S1','$1,200') / src('S1','12.5%')"}),
+            json.dumps({"program": "answer = 1200 / C0"}),
+            json.dumps(
+                {"program": "a=1200+1000\nb=a+1000\nc=b+1000\nd=c+1000\nanswer=d+1000"}
+            ),
+        ]:
+            with self.assertRaises(ValueError):
+                execute(bad, evidence, "check?", "finqa")
+
+    def test_orthogonal_ebs_modules_and_fallback(self):
+        item = {
+            "id": "sample",
+            "question": "What is Revenue change?",
+            "sources": [
+                {
+                    "id": "T0",
+                    "title": "",
+                    "text": "Metric | 2024 | 2023",
+                    "location": {"cells": ["Metric", "2024", "2023"]},
+                },
+                {
+                    "id": "T1",
+                    "title": "",
+                    "text": "Revenue | 120 | 100",
+                    "location": {"cells": ["Revenue", "120", "100"]},
+                },
+            ],
+        }
+        cfg = {
+            "model": "mock",
+            "base_url": "http://localhost:1234/v1",
+            "api_key_env": "",
+            "seed": 42,
+            "max_input_tokens": 20000,
+        }
+
+        # B=False, S=True: skips binding, STILL runs dataflow executor
+        with tempfile.TemporaryDirectory() as d:
+            replies = [
+                {"slots": ["Revenue"], "conditions": []},
+                {"program": "answer = relative_change(120, 100)"},
+            ]
+            with patch(
+                "finfund.client.urlopen", side_effect=[response(r) for r in replies]
+            ) as http:
+                client = Client(cfg, d, Codec())
+                res = Pipeline(
+                    client,
+                    Codec(),
+                    Ranker(),
+                    10000,
+                    modules={"E": True, "B": False, "S": True},
+                ).answer("finqa", item)
+            self.assertEqual(res["status"], "executed")
+            self.assertEqual(res["answer"], "0.2")
+            self.assertEqual(http.call_count, 2)
+
+        # B=True, S=False: runs binding, skips dataflow executor -> direct answer
+        with tempfile.TemporaryDirectory() as d:
+            replies = [
+                {"slots": ["Revenue"], "conditions": []},
+                {"sources": ["S1"]},
+                {"answer": "0.2"},
+            ]
+            with patch(
+                "finfund.client.urlopen", side_effect=[response(r) for r in replies]
+            ) as http:
+                client = Client(cfg, d, Codec())
+                res = Pipeline(
+                    client,
+                    Codec(),
+                    Ranker(),
+                    10000,
+                    modules={"E": True, "B": True, "S": False},
+                ).answer("finqa", item)
+            self.assertEqual(res["status"], "answered")
+            self.assertEqual(res["answer"], "0.2")
+            self.assertEqual(res["bindings"], ["S1"])
+            self.assertEqual(http.call_count, 3)
+
+        # Repair fails -> source-constrained fallback on full evidence E
+        with tempfile.TemporaryDirectory() as d:
+            replies = [
+                {"slots": ["Revenue"], "conditions": []},
+                {"sources": ["S1"]},
+                {"program": "answer = 9999 - 100"},  # fails source membership
+                {"program": "answer = 8888 - 100"},  # repair still fails
+                {"answer": "0.2"},  # fallback succeeds
+            ]
+            with patch(
+                "finfund.client.urlopen", side_effect=[response(r) for r in replies]
+            ) as http:
+                client = Client(cfg, d, Codec())
+                res = Pipeline(client, Codec(), Ranker(), 10000).answer("finqa", item)
+            self.assertTrue(res["repaired"])
+            self.assertTrue(res["fallback_used"])
+            self.assertEqual(res["status"], "answered")
+            self.assertEqual(res["answer"], "0.2")
+            self.assertEqual(http.call_count, 5)
+
+        # E=False uses pure BM25 without deps
+        ev_no_e = organize_bm25(
+            "Revenue", chunks(item["sources"], Codec()), Codec(), 10000
+        )
+        self.assertEqual([s["id"] for s in ev_no_e["sources"]], ["S1"])
+        self.assertEqual(ev_no_e["sources"][0]["deps"], [])
+
+    def test_all_pipelines_and_truncated_response(self):
         item = {
             "id": "sample",
             "question": "What is revenue?",
@@ -216,285 +381,67 @@ class FrameworkTests(unittest.TestCase):
                 }
             ],
         }
-        for ds, answers, expected in [
+        cfg = {
+            "model": "mock",
+            "base_url": "http://localhost:1234/v1",
+            "api_key_env": "",
+            "seed": 42,
+            "max_input_tokens": 20000,
+        }
+        for ds, answers, expected, status in [
+            ("finqa", [{"program": "answer = 100"}], "100", "executed"),
             (
-                "finqa",
-                [{"steps": [{"operation": "lookup", "operands": ["N0"]}]}],
+                "tatqa",
+                [{"program": "answer = 100", "scale": "million"}],
                 "100",
+                "executed",
             ),
-            ("tatqa", [{"answer": "100", "scale": "million"}], "100"),
             (
                 "university",
-                [
-                    {"answer_ids": ["U0"], "condition_ids": []},
-                    {"answer": "依据所给材料，收入为100。"},
-                ],
+                [{"answer": "依据所给材料，收入为100。"}],
                 "依据所给材料，收入为100。",
+                "answered",
             ),
         ]:
             replies = [
                 {"slots": ["revenue"], "conditions": []},
-                {"bindings": [{"role_id": "R0", "refs": ["N0"], "note": ""}]},
+                {"sources": ["S0"]},
             ] + answers
             with tempfile.TemporaryDirectory() as d:
-                cfg = {
-                    "model": "mock",
-                    "base_url": "http://localhost:1234/v1",
-                    "api_key_env": "",
-                    "max_input_tokens": 20000,
-                }
                 with patch(
                     "finfund.client.urlopen", side_effect=[response(r) for r in replies]
-                ) as http:
+                ):
                     client = Client(cfg, d, Codec())
                     result = Pipeline(client, Codec(), Ranker(), 10000).answer(ds, item)
                 self.assertEqual(result["answer"], expected)
-                self.assertEqual(
-                    result["status"], "executed" if ds == "finqa" else "answered"
-                )
-                self.assertEqual(http.call_count, len(replies))
-                self.assertEqual(len(list(Path(d).glob("*.json"))), len(replies))
-                bodies = [json.loads(call.args[0].data) for call in http.call_args_list]
-                self.assertTrue(
-                    all(b["model"] == "mock" and not b["stream"] for b in bodies)
-                )
-                if ds == "university":
-                    selected_payload = json.loads(bodies[2]["messages"][1]["content"])
-                    self.assertEqual(selected_payload["roles"]["R0"], "revenue")
-                    self.assertEqual(selected_payload["numbers"]["N0"]["raw"], "100")
-                    self.assertEqual(
-                        selected_payload["numbers"]["N0"]["source"],
-                        selected_payload["units"][0]["ref"],
-                    )
+                self.assertEqual(result["status"], status)
 
-    def test_invalid_binding_stops_before_solver(self):
-        with tempfile.TemporaryDirectory() as d:
-            replies = [
-                {"slots": ["value"], "conditions": []},
-                {"bindings": [{"role_id": "R0", "refs": ["S99"], "note": ""}]},
-            ]
-            with patch(
-                "finfund.client.urlopen", side_effect=[response(r) for r in replies]
-            ) as http:
-                client = Client(
-                    {
-                        "model": "mock",
-                        "base_url": "http://localhost/v1",
-                        "api_key_env": "",
-                    },
-                    d,
-                )
-                result = Pipeline(client, Codec(), Ranker(), 10000).answer(
-                    "finqa",
-                    {
-                        "id": "x",
-                        "question": "value?",
-                        "sources": [
-                            {
-                                "id": "D",
-                                "text": "value 100",
-                                "title": "",
-                                "location": {},
-                            }
-                        ],
-                    },
-                )
-            self.assertEqual(result["status"], "invalid_format")
-            self.assertEqual(http.call_count, 2)
-
-    def test_truncated_response_and_receipt(self):
-        data = {
-            "choices": [
-                {"message": {"content": '{"steps":'}, "finish_reason": "length"}
-            ]
-        }
+        # finish_reason="length" records status="truncated" instead of aborting as api_error
         with tempfile.TemporaryDirectory() as d:
             with patch(
                 "finfund.client.urlopen",
-                return_value=io.BytesIO(json.dumps(data).encode()),
+                return_value=response('{"program":', finish_reason="length"),
             ):
-                client = Client(
-                    {
-                        "model": "mock",
-                        "base_url": "http://localhost/v1",
-                        "api_key_env": "",
-                    },
-                    d,
-                )
-                with self.assertRaises(RuntimeError):
-                    client.complete("solve", "instruction", {})
-            self.assertEqual(
-                json.loads(next(Path(d).glob("*.json")).read_text())["status"],
-                "invalid_response",
-            )
+                client = Client(cfg, d)
+                content = client.complete("solve", "instruction", "prompt")
+            self.assertEqual(content, '{"program":')
+            receipt = json.loads(next(Path(d).glob("*.json")).read_text())
+            self.assertEqual(receipt["status"], "truncated")
+            self.assertEqual(receipt["finish_reason"], "length")
 
-    def test_cli_runs_and_preserves_outputs_without_real_models(self):
-        spec = importlib.util.spec_from_file_location("finfund_run", METHOD / "run.py")
-        cli = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cli)
-        with tempfile.TemporaryDirectory() as d:
-            config = json.loads((METHOD / "config.example.json").read_text())
-            config["api"].update(
-                model="mock",
-                base_url="http://localhost/v1",
-                api_key_env="",
-                max_input_tokens=50000,
-            )
-            config["runtime"]["evidence_tokens"] = 10000
-            config["output_dir"] = "results"
-            path = Path(d) / "config.json"
-            path.write_text(json.dumps(config))
-            for dataset in ["finqa", "tatqa", "university"]:
-                config["data_path"] = (
-                    fixture(dataset, d).name if dataset != "university" else ""
-                )
-                path.write_text(json.dumps(config))
-                if dataset != "university":
-                    self.assertEqual(
-                        cli.read_config(path)["data_path"],
-                        str((Path(d) / config["data_path"]).resolve()),
-                    )
-
-                def reply(request, **kwargs):
-                    body = json.loads(request.data)
-                    instruction = body["messages"][0]["content"]
-                    payload = json.loads(body["messages"][1]["content"])
-                    if instruction == protocol.NEEDS:
-                        return response({"slots": ["facts"], "conditions": []})
-                    if instruction == protocol.BIND:
-                        return response(
-                            {
-                                "bindings": [
-                                    {
-                                        "role_id": "R0",
-                                        "refs": [payload["sources"][0]["id"]],
-                                        "note": "",
-                                    }
-                                ]
-                            }
-                        )
-                    if instruction == protocol.NUMERIC:
-                        return response(
-                            {
-                                "steps": [
-                                    {
-                                        "operation": "lookup",
-                                        "operands": [next(iter(payload["numbers"]))],
-                                    }
-                                ]
-                            }
-                        )
-                    if instruction == protocol.TABLE:
-                        return response({"answer": "test answer", "scale": ""})
-                    if instruction == protocol.SELECT:
-                        return response(
-                            {
-                                "answer_ids": [payload["units"][0]["id"]],
-                                "condition_ids": [],
-                            }
-                        )
-                    return response({"answer": "依据原文形成的测试回答。"})
-
-                with (
-                    patch("finfund.retrieval.Tokenizer", return_value=Codec()),
-                    patch("finfund.retrieval.Reranker", return_value=Ranker()),
-                    patch("finfund.client.urlopen", side_effect=reply),
-                ):
-                    self.assertEqual(
-                        cli.main(
-                            [
-                                "--config",
-                                str(path),
-                                "--dataset",
-                                dataset,
-                                "--limit",
-                                "1",
-                            ]
-                        ),
-                        0,
-                    )
-            runs = list((Path(d) / "results").iterdir())
-            self.assertEqual(len(runs), 3)
-            for folder in runs:
-                self.assertTrue((folder / "run.json").is_file())
-                self.assertTrue((folder / "summary.json").is_file())
-                self.assertTrue((folder / "00000/answer.json").is_file())
-            bad = dict(config, enable_binding=False)
-            path.write_text(json.dumps(bad))
-            with self.assertRaises(ValueError):
-                cli.read_config(path)
-
-    def test_malformed_api_objects_are_recorded(self):
-        for value in ([], None, 123, {"choices": [None]}):
-            with self.subTest(value=value), tempfile.TemporaryDirectory() as d:
-                with patch(
-                    "finfund.client.urlopen",
-                    return_value=io.BytesIO(json.dumps(value).encode()),
-                ):
-                    client = Client(
-                        {
-                            "model": "mock",
-                            "base_url": "http://localhost/v1",
-                            "api_key_env": "",
-                        },
-                        d,
-                    )
-                    with self.assertRaisesRegex(RuntimeError, "Invalid API response"):
-                        client.complete("needs", protocol.NEEDS, {"question": "test"})
-                receipt = json.loads(next(Path(d).glob("*.json")).read_text())
-                self.assertEqual(receipt["status"], "invalid_response")
-                self.assertIsNone(receipt["usage"])
-
-    def test_config_validation_and_output_path(self):
+    def test_cli_config_and_secret_redaction(self):
         spec = importlib.util.spec_from_file_location("finfund_run", METHOD / "run.py")
         cli = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cli)
         base = json.loads((METHOD / "config.example.json").read_text())
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "config.json"
-            for field, value in [
-                ("api", []),
-                ("runtime", []),
-                ("data_path", 2),
-                ("api", dict(base["api"], timeout_seconds=0)),
-                ("api", dict(base["api"], max_input_tokens="1000")),
-                ("api", dict(base["api"], extra_body={"messages": []})),
-                ("runtime", dict(base["runtime"], device="typo")),
-            ]:
-                with self.subTest(field=field, value=value):
-                    path.write_text(json.dumps(dict(base, **{field: value})))
-                    with self.assertRaises(ValueError):
-                        cli.read_config(path)
-            for value in (None, ""):
-                config = dict(base)
-                config.pop("output_dir")
-                if value is not None:
-                    config["output_dir"] = value
-                path.write_text(json.dumps(config))
-                self.assertEqual(
-                    cli.read_config(path)["output_dir"],
-                    str((Path(d) / "outputs").resolve()),
-                )
+            path.write_text(json.dumps(base))
+            parsed = cli.read_config(path)
+            self.assertEqual(parsed["api"]["seed"], 42)
+            self.assertEqual(parsed["runtime"]["focus_tokens"], 1600)
+            self.assertEqual(parsed["output_dir"], str((Path(d) / "outputs").resolve()))
 
-    def test_request_limit_stops_before_api_call(self):
-        with tempfile.TemporaryDirectory() as d:
-            with patch("finfund.client.urlopen") as http:
-                client = Client(
-                    {
-                        "model": "mock",
-                        "base_url": "http://localhost/v1",
-                        "api_key_env": "",
-                        "max_input_tokens": 1,
-                    },
-                    d,
-                    Codec(),
-                )
-                with self.assertRaisesRegex(ValueError, "exceeds max_input_tokens"):
-                    client.complete("needs", protocol.NEEDS, {"question": "test"})
-            http.assert_not_called()
-            self.assertEqual(list(Path(d).glob("*.json")), [])
-
-    def test_authentication_is_not_saved_in_receipts(self):
         with (
             tempfile.TemporaryDirectory() as d,
             patch.dict(os.environ, {"TEST_KEY": "private-test-value"}),

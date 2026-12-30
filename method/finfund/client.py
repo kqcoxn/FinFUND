@@ -37,6 +37,8 @@ class Client:
             "stream": False,
             "response_format": {"type": "json_object"},
         }
+        if self.config.get("seed") is not None:
+            body["seed"] = self.config["seed"]
         extra = self.config.get("extra_body", {})
         if not isinstance(extra, dict) or set(extra) & set(body):
             raise ValueError("extra_body cannot replace core request fields")
@@ -63,8 +65,14 @@ class Client:
             choice = obj["choices"][0]
             if not isinstance(choice, dict):
                 raise ValueError("expected a response choice object")
-            content = choice["message"]["content"]
-            if choice.get("finish_reason") not in (None, "stop"):
+            finish_reason = choice.get("finish_reason")
+            receipt["finish_reason"] = finish_reason
+            content = choice["message"].get("content")
+            if finish_reason == "length":
+                # Keep truncated outputs in the normal verification/fallback flow instead of aborting as api_error.
+                receipt["status"] = "truncated"
+                return content if isinstance(content, str) else ""
+            if finish_reason not in (None, "stop"):
                 raise ValueError("response did not finish normally")
             if not isinstance(content, str):
                 raise ValueError("missing text response")

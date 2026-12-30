@@ -35,4 +35,4 @@
 
 `01-needs.json` 等回执保存阶段名称、请求体、收到的 JSON 响应、调用状态、耗时（秒）和服务返回的 `usage`，不保存认证头。用量缺失时为 `null`。调用前的长度检查失败时不产生 API 回执，原因记录在 `answer.json`。
 
-回执中的 `completed` 表示已收到正常结束的文本响应，`invalid_response` 表示 API 响应格式或结束状态异常，`api_error` 表示连接或 HTTP 错误。回答内容是否符合任务格式由 `answer.json` 的状态反映。
+回执中的 `completed` 表示已收到正常结束的文本响应，`truncated` 表示输出达到 `max_output_tokens` 上限截断（原样交由下游校验、回退并计入完整分母），`invalid_response` 表示 API 响应格式或结束状态异常，`api_error` 表示连接或 HTTP 错误。回答内容是否符合任务格式由 `answer.json` 的状态反映。

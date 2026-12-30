@@ -60,6 +60,7 @@ def read_config(path):
         "model",
         "api_key_env",
         "temperature",
+        "seed",
         "max_output_tokens",
         "max_input_tokens",
         "timeout_seconds",
@@ -73,10 +74,12 @@ def read_config(path):
         raise ValueError("base_url must be a string")
     if not isinstance(api.get("api_key_env", ""), str):
         raise ValueError("api_key_env must be a string")
-    for name, default in (("max_input_tokens", 16000), ("max_output_tokens", 1024)):
+    for name, default in (("max_input_tokens", 16000), ("max_output_tokens", 2048)):
         value = api.get(name, default)
         if type(value) is not int or value <= 0:
             raise ValueError(name + " must be a positive integer")
+    if "seed" in api and api["seed"] is not None and type(api["seed"]) is not int:
+        raise ValueError("seed must be an integer or null")
     for name, default in (("temperature", 0), ("timeout_seconds", 120)):
         value = api.get(name, default)
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
@@ -116,6 +119,7 @@ def read_config(path):
         "reranker",
         "device",
         "evidence_tokens",
+        "focus_tokens",
         "candidate_count",
     }
     if set(runtime) - allowed_runtime:
@@ -125,7 +129,11 @@ def read_config(path):
     for name in ("tokenizer", "reranker"):
         if not isinstance(runtime.get(name), str) or not runtime[name]:
             raise ValueError(name + " is required")
-    for name, default in [("evidence_tokens", 3000), ("candidate_count", 40)]:
+    for name, default in [
+        ("evidence_tokens", 2800),
+        ("focus_tokens", 1600),
+        ("candidate_count", 40),
+    ]:
         value = runtime.get(name, default)
         if type(value) is not int or value <= 0:
             raise ValueError(name + " must be positive")
@@ -244,9 +252,10 @@ def main(argv=None):
             client,
             codec,
             reranker,
-            runtime.get("evidence_tokens", 3000),
+            runtime.get("evidence_tokens", 2800),
             runtime.get("candidate_count", 40),
             modules=config["modules"],
+            focus_tokens=runtime.get("focus_tokens", 1600),
         )
         result = pipeline.answer(config["dataset"], item, prepared)
         result["request_count"] = len(client.calls)

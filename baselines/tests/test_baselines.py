@@ -121,7 +121,7 @@ class ExtensionTests(unittest.TestCase):
                 "GOLD_SECRET_ANSWER", json.dumps(items, ensure_ascii=False)
             )
 
-    def test_method_module_toggles_and_condition_repair(self):
+    def test_method_orthogonal_modules_and_repair(self):
         codec = DummyCodec()
         ranker = DummyRanker()
         item_finqa = {
@@ -131,26 +131,37 @@ class ExtensionTests(unittest.TestCase):
                 {"id": "S0", "title": "", "text": "Revenue is 120.", "location": {}}
             ],
         }
-        # E=False, B=False skips needs and binding, uses direct numeric solve
-        c0 = FakeMethodClient({"solve": {"answer": "120"}})
+        # E=False, B=False, S=True: skips needs/binding, STILL executes dataflow program
+        c0 = FakeMethodClient({"solve": {"program": "answer = 120"}})
         out0 = Pipeline(
             c0, codec, reranker=None, modules={"E": False, "B": False, "S": True}
         ).answer("finqa", item_finqa)
-        self.assertEqual(out0["status"], "answered")
+        self.assertEqual(out0["status"], "executed")
         self.assertEqual(out0["answer"], "120")
         self.assertEqual(c0.stages, ["solve"])
+
+        # E=True, B=True, S=False: runs needs/binding, skips executor -> direct solve
+        c_nos = FakeMethodClient(
+            {
+                "needs": {"slots": ["revenue"], "conditions": []},
+                "binding": {"sources": ["S0"]},
+                "solve": {"answer": "120"},
+            }
+        )
+        out_nos = Pipeline(
+            c_nos, codec, reranker=ranker, modules={"E": True, "B": True, "S": False}
+        ).answer("finqa", item_finqa)
+        self.assertEqual(out_nos["status"], "answered")
+        self.assertEqual(out_nos["answer"], "120")
+        self.assertEqual(c_nos.stages, ["needs", "binding", "solve"])
 
         # S=True repair on invalid numeric plan
         c1 = FakeMethodClient(
             {
                 "needs": {"slots": ["revenue"], "conditions": []},
-                "binding": {
-                    "bindings": [{"role_id": "R0", "refs": ["N0"], "note": "rev"}]
-                },
-                "solve": {"steps": [{"operation": "lookup", "operands": ["BAD_ID"]}]},
-                "repair_solve": {
-                    "steps": [{"operation": "lookup", "operands": ["N0"]}]
-                },
+                "binding": {"sources": ["S0"]},
+                "solve": {"program": "answer = 9999"},
+                "repair_solve": {"program": "answer = 120"},
             }
         )
         out1 = Pipeline(
@@ -160,7 +171,7 @@ class ExtensionTests(unittest.TestCase):
         self.assertEqual(out1["answer"], "120")
         self.assertIn("repair_solve", c1.stages)
 
-        # Policy condition repair trigger on multifieldqa_zh
+        # Source-constrained Chinese QA on multifieldqa_zh (unified direct solve)
         item_mf = {
             "id": "mf-1",
             "question": "报销上限是多少？",
@@ -168,7 +179,7 @@ class ExtensionTests(unittest.TestCase):
                 {
                     "id": "D0",
                     "title": "制度",
-                    "text": "普通差旅上限400元。但一线城市为600元。",
+                    "text": "普通差旅上限400元。\n但一线城市为600元。",
                     "location": {},
                 }
             ],
@@ -176,19 +187,15 @@ class ExtensionTests(unittest.TestCase):
         c2 = FakeMethodClient(
             {
                 "needs": {"slots": ["上限"], "conditions": ["一线城市"]},
-                "binding": {"bindings": []},
-                "select": {"answer_ids": ["U0"], "condition_ids": ["U1"]},
-                "rewrite": {"answer": "上限400元。"},
-                "repair_condition": {
-                    "answer": "普通差旅上限400元，但一线城市为600元。"
-                },
+                "binding": {"sources": ["S0"]},
+                "solve": {"answer": "普通差旅上限400元，但一线城市为600元。"},
             }
         )
         out2 = Pipeline(
             c2, codec, reranker=ranker, modules={"E": True, "B": True, "S": True}
         ).answer("multifieldqa_zh", item_mf)
         self.assertEqual(out2["status"], "answered")
-        self.assertIn("repair_condition", c2.stages)
+        self.assertEqual(c2.stages, ["needs", "binding", "solve"])
         self.assertIn("一线城市", out2["answer"])
 
     def test_method_cli_dry_run_with_modules(self):

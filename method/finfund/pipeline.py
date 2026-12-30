@@ -1,25 +1,19 @@
-"""Unified evidence organization, fact binding, and contract-checked solving."""
+"""Orthogonal E/B/S FinFUND pipeline aligned with the paper methodology."""
 
-from . import policy, protocol
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from . import protocol
 from .data_tatqa import parse as parse_table
 from .executor import execute
-from .retrieval import chunks, organize, organize_bm25
+from .retrieval import chunks, focus_by_binding, organize, organize_bm25
 
 DEFAULT_MODULES = {"E": True, "B": True, "S": True}
-CONDITION_MARKERS = (
-    "但",
-    "除非",
-    "除外",
-    "否则",
-    "原则上",
-    "不得",
-    "不予",
-    "以下",
-    "以上",
-)
 
 
-def normalize_modules(modules=None):
+def normalize_modules(modules: dict[str, bool] | None = None) -> dict[str, bool]:
     merged = dict(DEFAULT_MODULES)
     if modules:
         for key, value in modules.items():
@@ -29,55 +23,149 @@ def normalize_modules(modules=None):
     return merged
 
 
-def _condition_missing(answer, selected_units, needs):
-    text = str(answer or "")
-    if not text or text.strip() == "依据不足":
-        return False
-    source_text = "\n".join(u["text"] for u in selected_units)
-    for marker in CONDITION_MARKERS:
-        if marker in source_text and marker not in text:
-            return True
-    for cond in needs.get("conditions", []):
-        tokens = [tok for tok in cond.strip().split() if len(tok) >= 2]
-        if tokens and not any(tok in text for tok in tokens):
-            return True
-    return False
-
-
 class Pipeline:
     def __init__(
         self,
-        client,
-        codec,
-        reranker=None,
-        evidence_tokens=3000,
-        candidate_count=40,
-        modules=None,
+        client: Any,
+        codec: Any,
+        reranker: Any = None,
+        evidence_tokens: int = 2800,
+        candidate_count: int = 40,
+        modules: dict[str, bool] | None = None,
+        focus_tokens: int = 1600,
     ):
         self.client = client
         self.codec = codec
         self.reranker = reranker
         self.budget = evidence_tokens
+        self.focus_budget = focus_tokens
         self.candidates = candidate_count
         self.modules = normalize_modules(modules)
 
-    def answer(self, dataset, item, prepared_sources=None):
+    def _source_constrained_fallback(
+        self,
+        dataset: str,
+        question: str,
+        full_evidence: dict[str, Any],
+        selected_ids: list[str],
+    ) -> dict[str, Any]:
+        """Fallback on pre-focus evidence E when structured verification or format fails."""
+        ctx = full_evidence["readable_text"]
+        if dataset == "finqa":
+            raw = self.client.complete(
+                "fallback",
+                protocol.DIRECT_FINQA,
+                f"Context:\n{ctx}\n\nQuestion:\n{question}",
+            )
+            ans = str(protocol.object_with(raw, ["answer"])["answer"]).strip()
+            if not ans:
+                raise ValueError("empty fallback numeric answer")
+            return {
+                "status": "abstain" if ans.lower() == "unknown" else "answered",
+                "answer": ans,
+                "scale": "",
+                "source_refs": selected_ids
+                or [s["id"] for s in full_evidence["sources"]],
+                "fallback_used": True,
+                "fallback_raw_answer": raw,
+            }
+        if dataset == "tatqa":
+            raw = self.client.complete(
+                "fallback",
+                protocol.DIRECT_TATQA,
+                f"Context:\n{ctx}\n\nQuestion:\n{question}",
+            )
+            state, answer, scale = parse_table(raw)
+            return {
+                "status": {"ok": "answered"}.get(state, state),
+                "answer": answer,
+                "scale": scale,
+                "source_refs": selected_ids
+                or [s["id"] for s in full_evidence["sources"]],
+                "fallback_used": True,
+                "fallback_raw_answer": raw,
+            }
+        raw = self.client.complete(
+            "fallback",
+            protocol.ZH_QA,
+            f"材料：\n{ctx}\n\n问题：\n{question}",
+        )
+        ans = protocol.object_with(raw, ["answer"])["answer"]
+        if not isinstance(ans, str) or not ans.strip():
+            raise ValueError("invalid fallback policy answer")
+        return {
+            "status": "abstain" if ans.strip() == "依据不足" else "answered",
+            "answer": ans.strip(),
+            "scale": "",
+            "source_refs": selected_ids or [s["id"] for s in full_evidence["sources"]],
+            "fallback_used": True,
+            "fallback_raw_answer": raw,
+        }
+
+    def _direct_solve_without_s(
+        self,
+        dataset: str,
+        question: str,
+        solver_evidence: dict[str, Any],
+        selected_ids: list[str],
+    ) -> dict[str, Any]:
+        """Module S=OFF for numeric/tabular tasks: direct answering without dataflow execution."""
+        hint = (
+            f"Bound source IDs (reference): {json.dumps(selected_ids)}\n\n"
+            if selected_ids
+            else ""
+        )
+        prompt_text = f"Context:\n{solver_evidence['readable_text']}\n\n{hint}Question:\n{question}"
+        if dataset == "finqa":
+            raw = self.client.complete("solve", protocol.DIRECT_FINQA, prompt_text)
+            ans = str(protocol.object_with(raw, ["answer"])["answer"]).strip()
+            if not ans:
+                raise ValueError("empty numeric answer")
+            return {
+                "raw_answer": raw,
+                "status": "abstain" if ans.lower() == "unknown" else "answered",
+                "answer": ans,
+                "scale": "",
+                "source_refs": selected_ids
+                or [s["id"] for s in solver_evidence["sources"]],
+            }
+        raw = self.client.complete("solve", protocol.DIRECT_TATQA, prompt_text)
+        state, answer, scale = parse_table(raw)
+        return {
+            "raw_answer": raw,
+            "status": {"ok": "answered"}.get(state, state),
+            "answer": answer,
+            "scale": scale,
+            "source_refs": selected_ids
+            or [s["id"] for s in solver_evidence["sources"]],
+        }
+
+    def answer(
+        self,
+        dataset: str,
+        item: dict[str, Any],
+        prepared_sources: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         use_e = self.modules["E"]
         use_b = self.modules["B"]
         use_s = self.modules["S"]
-        out = {
+        question = item["question"]
+        out: dict[str, Any] = {
             "id": item["id"],
             "dataset": dataset,
-            "question": item["question"],
+            "question": question,
             "modules": dict(self.modules),
             "status": "started",
+            "repaired": False,
+            "fallback_used": False,
         }
         try:
+            # 1. Module E: Needs analysis + budgeted evidence organization (or question-only BM25)
             if use_e:
-                raw = self.client.complete(
-                    "needs", protocol.NEEDS, {"question": item["question"]}
+                raw_needs = self.client.complete(
+                    "needs", protocol.NEEDS, {"question": question}
                 )
-                needs = protocol.needs(raw)
+                needs = protocol.needs(raw_needs)
             else:
                 needs = {"slots": [], "conditions": []}
             out["needs"] = needs
@@ -90,8 +178,8 @@ class Pipeline:
             if use_e:
                 if self.reranker is None:
                     raise ValueError("reranker is required when module E is enabled")
-                evidence = organize(
-                    item["question"],
+                full_evidence = organize(
+                    question,
                     needs,
                     sources,
                     self.codec,
@@ -100,184 +188,121 @@ class Pipeline:
                     self.candidates,
                 )
             else:
-                evidence = organize_bm25(
-                    item["question"], sources, self.codec, self.budget
+                full_evidence = organize_bm25(
+                    question, sources, self.codec, self.budget
                 )
-            out["evidence"] = evidence
+            out["evidence"] = full_evidence
 
             abstain_text = (
                 "依据不足"
                 if dataset in ("university", "multifieldqa_zh")
                 else "unknown"
             )
-            if not evidence["sources"]:
-                return dict(out, status="abstain", answer=abstain_text)
+            if not full_evidence["sources"]:
+                return dict(out, status="abstain", answer=abstain_text, scale="")
 
-            roles = {
-                f"R{i}": slot
-                for i, slot in enumerate(
-                    needs["slots"]
-                    or ["Facts and conditions needed to answer the question"]
-                )
-            }
+            # 2. Module B: Lightweight source binding + index sanitization + focus compression
+            selected_ids: list[str] = []
+            bind_issues: list[str] = []
             if use_b:
-                payload = {"question": item["question"], "roles": roles, **evidence}
-                raw = self.client.complete("binding", protocol.BIND, payload)
-                bound = protocol.bindings(raw, roles, evidence)
+                bind_prompt = f"Sources:\n{full_evidence['readable_text']}\n\nQuestion:\n{question}"
+                raw_bind = self.client.complete("binding", protocol.BIND, bind_prompt)
+                selected_ids, bind_issues = protocol.compile_binding(
+                    raw_bind, full_evidence
+                )
+                solver_evidence = focus_by_binding(
+                    full_evidence, selected_ids, self.codec, self.focus_budget
+                )
             else:
-                bound = []
-            out["bindings"] = bound
+                solver_evidence = full_evidence
+            out["bindings"] = selected_ids
+            out["bind_issues"] = bind_issues
 
-            payload = {
-                "question": item["question"],
-                "needs": needs,
-                **evidence,
-                "bindings": bound,
-            }
-            if dataset == "finqa":
-                if not use_b:
-                    raw = self.client.complete(
-                        "solve",
-                        protocol.DIRECT_NUMERIC,
-                        {
-                            "question": item["question"],
-                            "sources": evidence["sources"],
-                        },
-                    )
-                    out["raw_answer"] = raw
-                    ans = str(protocol.object_with(raw, ["answer"])["answer"]).strip()
-                    if not ans:
-                        raise ValueError("empty numeric answer")
+            # 3. Module S: Structured solving + deterministic execution (or direct answering)
+            if dataset in ("finqa", "tatqa"):
+                if not use_s:
                     out.update(
-                        status="abstain" if ans.lower() == "unknown" else "answered",
-                        answer=ans,
-                        source_refs=[s["id"] for s in evidence["sources"]],
+                        self._direct_solve_without_s(
+                            dataset, question, solver_evidence, selected_ids
+                        )
                     )
-                else:
-                    raw = self.client.complete("solve", protocol.NUMERIC, payload)
-                    out["raw_answer"] = raw
+                    return out
+
+                hint = (
+                    f"Bound source IDs (reference): {json.dumps(selected_ids)}\n\n"
+                    if selected_ids
+                    else ""
+                )
+                solve_prompt = (
+                    f"Evidence:\n{solver_evidence['readable_text']}\n\n"
+                    f"{hint}Question:\n{question}"
+                )
+                sys_prompt = (
+                    protocol.FINQA_PROGRAM
+                    if dataset == "finqa"
+                    else protocol.TATQA_PROGRAM
+                )
+                raw = self.client.complete("solve", sys_prompt, solve_prompt)
+                out["raw_answer"] = raw
+
+                try:
+                    out.update(execute(raw, solver_evidence, question, dataset))
+                    return out
+                except (ValueError, KeyError, TypeError, ArithmeticError) as exc1:
+                    out["initial_error"] = str(exc1)
+                    out["repaired"] = True
+                    repair_prompt = (
+                        f"{solve_prompt}\n\nPrevious output:\n{raw[:1200]}\n\n"
+                        f"Verification error: {exc1}"
+                    )
+                    repaired = self.client.complete(
+                        "repair_solve", protocol.REPAIR_PROGRAM, repair_prompt
+                    )
+                    out["repaired_raw_answer"] = repaired
                     try:
-                        out.update(execute(raw, evidence, item["question"]))
-                    except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
-                        if not use_s:
-                            out.update(status="invalid_plan", error=str(exc))
-                        else:
-                            repair_payload = {
-                                **payload,
-                                "previous_raw": raw,
-                                "validation_error": str(exc),
-                            }
-                            repaired = self.client.complete(
-                                "repair_solve", protocol.REPAIR_NUMERIC, repair_payload
-                            )
-                            out["repaired_raw_answer"] = repaired
-                            try:
-                                out.update(
-                                    execute(repaired, evidence, item["question"])
+                        out.update(
+                            execute(repaired, solver_evidence, question, dataset)
+                        )
+                        return out
+                    except (ValueError, KeyError, TypeError, ArithmeticError) as exc2:
+                        out["repair_error"] = str(exc2)
+                        # Single source-constrained fallback on full pre-focus evidence E
+                        try:
+                            out.update(
+                                self._source_constrained_fallback(
+                                    dataset, question, full_evidence, selected_ids
                                 )
-                            except (
-                                ValueError,
-                                KeyError,
-                                TypeError,
-                                ArithmeticError,
-                            ) as exc2:
-                                out.update(status="invalid_plan", error=str(exc2))
-            elif dataset == "tatqa":
-                solve_payload = (
-                    payload
-                    if use_b
-                    else {
-                        "question": item["question"],
-                        "sources": evidence["sources"],
-                    }
+                            )
+                        except (ValueError, KeyError, TypeError) as exc3:
+                            out.update(status="invalid_plan", error=str(exc3))
+                        return out
+
+            if dataset in ("university", "multifieldqa_zh"):
+                zh_prompt = (
+                    f"材料：\n{solver_evidence['readable_text']}\n\n问题：\n{question}"
                 )
-                raw = self.client.complete("solve", protocol.TABLE, solve_payload)
+                raw = self.client.complete("solve", protocol.ZH_QA, zh_prompt)
                 out["raw_answer"] = raw
-                state, answer, scale = parse_table(raw)
-                out.update(
-                    status={"ok": "answered"}.get(state, state),
-                    answer=answer,
-                    scale=scale,
-                )
-            elif dataset in ("university", "multifieldqa_zh"):
-                if use_s:
-                    available = policy.units(
-                        evidence, item["question"], self.codec, self.budget
+                try:
+                    ans = protocol.object_with(raw, ["answer"])["answer"]
+                    if not isinstance(ans, str) or not ans.strip():
+                        raise ValueError("invalid policy answer")
+                    out.update(
+                        status="abstain" if ans.strip() == "依据不足" else "answered",
+                        answer=ans.strip(),
+                        scale="",
+                        source_refs=selected_ids
+                        or [s["id"] for s in solver_evidence["sources"]],
                     )
-                    raw = self.client.complete(
-                        "select",
-                        protocol.SELECT,
-                        {
-                            "question": item["question"],
-                            "units": available,
-                            "roles": roles,
-                            "numbers": evidence["numbers"] if use_b else {},
-                            "bindings": bound,
-                        },
+                except (ValueError, KeyError, TypeError):
+                    out.update(
+                        self._source_constrained_fallback(
+                            dataset, question, full_evidence, selected_ids
+                        )
                     )
-                    try:
-                        selected = policy.select(raw, available)
-                        out["selection_status"] = "selected" if selected else "empty"
-                    except (ValueError, KeyError, TypeError):
-                        selected = []
-                        out["selection_status"] = "invalid"
-                    selected = selected or available
-                else:
-                    selected = [
-                        {
-                            "id": s["id"],
-                            "ref": s["id"],
-                            "title": s.get("title", ""),
-                            "text": s["text"],
-                            "dependencies": [],
-                        }
-                        for s in evidence["sources"]
-                    ]
-                    out["selection_status"] = "direct"
+                return out
 
-                out["selected_units"] = selected
-                if not selected:
-                    return dict(out, status="abstain", answer="依据不足")
-
-                prompt = protocol.REWRITE if dataset == "university" else protocol.QA_ZH
-                raw = self.client.complete(
-                    "rewrite",
-                    prompt,
-                    {"question": item["question"], "evidence": selected},
-                )
-                out["raw_answer"] = raw
-                answer = protocol.object_with(raw, ["answer"])["answer"]
-                if not isinstance(answer, str) or not answer.strip():
-                    raise ValueError("invalid policy answer")
-
-                if use_s and _condition_missing(answer, selected, needs):
-                    repair_raw = self.client.complete(
-                        "repair_condition",
-                        protocol.REPAIR_CONDITION,
-                        {
-                            "question": item["question"],
-                            "evidence": selected,
-                            "previous_answer": answer,
-                            "conditions": needs.get("conditions", []),
-                        },
-                    )
-                    out["repaired_raw_answer"] = repair_raw
-                    try:
-                        candidate = protocol.object_with(repair_raw, ["answer"])[
-                            "answer"
-                        ]
-                        if isinstance(candidate, str) and candidate.strip():
-                            answer = candidate
-                    except (ValueError, KeyError, TypeError):
-                        pass
-
-                out.update(
-                    status="abstain" if answer.strip() == "依据不足" else "answered",
-                    answer=answer,
-                    source_refs=sorted({u["ref"] for u in selected}),
-                )
-            else:
-                raise ValueError("unsupported dataset")
+            raise ValueError("unsupported dataset")
         except RuntimeError as exc:
             out.update(status="api_error", error=str(exc))
         except (ValueError, KeyError, IndexError, TypeError) as exc:

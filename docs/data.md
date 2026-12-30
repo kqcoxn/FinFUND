@@ -63,9 +63,9 @@
 
 - 原论文：[LongBench: A Bilingual, Multitask Benchmark for Long Context Understanding](https://aclanthology.org/2024.acl-long.172/)（ACL 2024）。
 - 代码与数据：[THUDM/LongBench](https://github.com/THUDM/LongBench)。
-- 测试文件：`multifieldqa_zh.jsonl`。
+- 测试文件：`multifieldqa_zh.jsonl`（官方 200 题文件；本仓库同时提供论文评测所用的 180 题、128 篇独立文档划分清单 [multifieldqa_zh_test_180_ids.txt](multifieldqa_zh_test_180_ids.txt)）。
 
-从官方仓库自行获取 JSONL 或 JSON 文件，将配置中的 `dataset` 设为 `multifieldqa_zh`，`data_path` 指向该文件。运行读取问题与给定正文，参考答案不进入请求。
+从官方仓库自行获取 JSONL 或 JSON 文件，将配置中的 `dataset` 设为 `multifieldqa_zh`，`data_path` 指向该文件。当传入官方完整 200 题文件时，数据加载器会自动按 [multifieldqa_zh_test_180_ids.txt](multifieldqa_zh_test_180_ids.txt) 筛选出对应的 180 道测试题；参考答案不进入请求。
 
 | 字段 | 含义 |
 | --- | --- |

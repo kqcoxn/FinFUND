@@ -264,6 +264,8 @@ class ChatClient:
         }
         if json_mode:
             body["response_format"] = {"type": "json_object"}
+        if self.config.get("seed") is not None:
+            body["seed"] = self.config["seed"]
         extra = self.config.get("extra_body", {})
         if not isinstance(extra, dict) or set(extra) & set(body):
             raise ValueError("extra_body cannot replace core request fields")
@@ -286,8 +288,13 @@ class ChatClient:
             receipt["response"] = obj
             receipt["usage"] = obj.get("usage")
             choice = obj["choices"][0]
-            content = choice["message"]["content"]
-            if choice.get("finish_reason") not in (None, "stop"):
+            finish_reason = choice.get("finish_reason")
+            receipt["finish_reason"] = finish_reason
+            content = choice["message"].get("content")
+            if finish_reason == "length":
+                receipt["status"] = "truncated"
+                return content if isinstance(content, str) else ""
+            if finish_reason not in (None, "stop"):
                 raise ValueError("response did not finish normally")
             if not isinstance(content, str):
                 raise ValueError("missing text response")
